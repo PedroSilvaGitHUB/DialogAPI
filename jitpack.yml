@@ -1,0 +1,6 @@
+# JitPack compila com Java 8 por padrao; a API exige Java 25
+before_install:
+  - sdk install java 25.0.1-tem
+  - sdk use java 25.0.1-tem
+install:
+  - ./gradlew build publishToMavenLocal -x test
