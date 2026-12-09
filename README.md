@@ -19,9 +19,9 @@ Telas de **dialog** do Paper (26.x) montadas como menus, com os cliques seguros 
 repositories { maven("https://jitpack.io") }
 dependencies {
     // no plugin que liga a API (embute):
-    implementation("com.github.PedroSilvaGitHUB:DialogAPI:1.0.0")
+    implementation("com.github.PedroSilvaGitHUB:DialogAPI:1.1.0")
     // nos outros plugins:
-    compileOnly("com.github.PedroSilvaGitHUB:DialogAPI:1.0.0")
+    compileOnly("com.github.PedroSilvaGitHUB:DialogAPI:1.1.0")
 }
 ```
 
@@ -85,6 +85,18 @@ DialogButton.close(Component.text("Voltar"))
 - `close`: fecha ou volta. Não lê as caixas, não gasta o limite e fica calado se a tela já tinha sido trocada.
 - **Navegar** (página, voltar, refazer a tela com o estado novo) = abrir a próxima tela dentro do clique.
 - Tela trocada ou fechada pelo jogador sair **não chama nenhum botão**: nunca deixe uma devolução ou destrava dependendo de um botão de fechar rodar.
+
+### Texto que clica
+
+Para telas desenhadas com glifos (painel, lista, setas), qualquer pedaço do texto do corpo vira um botão:
+
+```java
+DialogScreen screen = DialogScreen.grid(titulo).afterAction(DialogBase.DialogAfterAction.NONE);
+ClickEvent descer = screen.link(DialogButton.of(Component.text("Descer"), click -> abrir(click.player(), pagina + 1)));
+screen.text(Component.text("▼").clickEvent(descer), 300).open(plugin, player);
+```
+
+O clique passa pelo mesmo caminho dos botões (uma vez, na main, só o dono). O evento só vale na tela que o criou.
 
 ### Caixas
 

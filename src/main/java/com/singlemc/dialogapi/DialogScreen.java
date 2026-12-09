@@ -14,8 +14,11 @@ import io.papermc.paper.registry.data.dialog.input.DialogInput;
 import io.papermc.paper.registry.data.dialog.type.DialogType;
 import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.identity.Identity;
+import net.kyori.adventure.key.Key;
+import net.kyori.adventure.nbt.api.BinaryTagHolder;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickCallback;
+import net.kyori.adventure.text.event.ClickEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -24,10 +27,13 @@ import org.jetbrains.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.function.Supplier;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 
 /**
  * Uma tela de dialog, montada como um menu da InventoryAPI: titulo, corpo (texto e itens), caixas
@@ -48,14 +54,24 @@ import java.util.function.Supplier;
  *   <li>{@link #confirm}: dois botoes, {@link #yes} e {@link #no} (obrigatorios).</li>
  *   <li>{@link #notice}: um botao so, {@link #ok} (sem ele, um OK do cliente que so fecha).</li>
  * </ul>
+ *
+ * Texto do corpo tambem clica: {@link #link} da um {@link ClickEvent} para pendurar em qualquer
+ * pedaco do texto; ele segue o mesmo caminho dos botoes (uma vez, na main, so o dono).
  */
 public final class DialogScreen {
+
+    /** O prefixo das marcas de {@link #link} (trocadas pelo clique de verdade no {@link #open}). */
+    static final String LINK_NAMESPACE = "dialogapi";
+
+    private static final AtomicLong SCREENS = new AtomicLong();
 
     private enum Type { GRID, CONFIRM, NOTICE }
 
     private final Type type;
     private final Component title;
-    private final List<Supplier<DialogBody>> body = new ArrayList<>();
+    private final List<Function<Clicks, DialogBody>> body = new ArrayList<>();
+    private final Map<Key, DialogButton> links = new HashMap<>();
+    private final long screenId = SCREENS.incrementAndGet();
     private final List<InputSpec> inputs = new ArrayList<>();
     private final List<DialogButton> buttons = new ArrayList<>();
     private @Nullable DialogButton exit;
@@ -94,7 +110,7 @@ public final class DialogScreen {
     /** Um paragrafo (largura padrao do cliente: 200). */
     public DialogScreen text(Component text) {
         Objects.requireNonNull(text, "text");
-        body.add(() -> DialogBody.plainMessage(text));
+        body.add(clicks -> DialogBody.plainMessage(clicks.bind(text)));
         return this;
     }
 
@@ -102,7 +118,7 @@ public final class DialogScreen {
     public DialogScreen text(Component text, int width) {
         Objects.requireNonNull(text, "text");
         int clamped = Math.clamp(width, 1, 1024);
-        body.add(() -> DialogBody.plainMessage(text, clamped));
+        body.add(clicks -> DialogBody.plainMessage(clicks.bind(text), clamped));
         return this;
     }
 
@@ -123,10 +139,25 @@ public final class DialogScreen {
      * @param decorations mostra quantidade e barra de durabilidade
      */
     public DialogScreen item(ItemStack item, @Nullable Component description, boolean tooltip, boolean decorations) {
+        return item(item, description, null, null, null, tooltip, decorations);
+    }
+
+    /**
+     * Um item com medidas: {@code descriptionWidth} e a largura do texto ao lado (1 a 1024; padrao
+     * do cliente 200), {@code width} e {@code height} a caixa do item (1 a 256; padrao 16, o item
+     * fica no meio). null = o padrao.
+     */
+    public DialogScreen item(ItemStack item, @Nullable Component description, @Nullable Integer descriptionWidth,
+                             @Nullable Integer width, @Nullable Integer height, boolean tooltip, boolean decorations) {
         ItemStack copy = Objects.requireNonNull(item, "item").clone();
-        body.add(() -> {
+        body.add(clicks -> {
             ItemDialogBody.Builder builder = DialogBody.item(copy).showTooltip(tooltip).showDecorations(decorations);
-            if (description != null) builder.description(DialogBody.plainMessage(description));
+            if (width != null) builder.width(Math.clamp(width, 1, 256));
+            if (height != null) builder.height(Math.clamp(height, 1, 256));
+            if (description != null) {
+                Component bound = clicks.bind(description);
+                builder.description(descriptionWidth == null ? DialogBody.plainMessage(bound) : DialogBody.plainMessage(bound, Math.clamp(descriptionWidth, 1, 1024)));
+            }
             return builder.build();
         });
         return this;
@@ -135,8 +166,23 @@ public final class DialogScreen {
     /** Um pedaco de corpo do Paper pronto (o que a lib nao cobre). */
     public DialogScreen body(DialogBody part) {
         Objects.requireNonNull(part, "part");
-        body.add(() -> part);
+        body.add(clicks -> part);
         return this;
+    }
+
+    /**
+     * Uma area clicavel no texto do corpo: pendure o evento devolvido num pedaco de
+     * {@link #text} (ou na descricao de um {@link #item}). O clique roda {@code button} como um
+     * botao desta tela (a abertura so aceita um clique, na main, so do dono). So vale nesta tela;
+     * argumentos de texto traduzivel nao sao olhados.
+     */
+    public ClickEvent link(DialogButton button) {
+        Objects.requireNonNull(button, "button");
+        Key key = Key.key(LINK_NAMESPACE, "link/" + screenId + "/" + links.size());
+        links.put(key, button);
+        // So uma marca (o LinkBinder troca pelo clique de verdade antes de ir ao cliente). Com o
+        // payload vazio para ligar tambem no Paper 26.1.2 (o custom(Key) e so do 26.3).
+        return ClickEvent.custom(key, BinaryTagHolder.binaryTagHolder("{}"));
     }
 
     /** Uma caixa (texto, liga/desliga, escolha, numero). Ids repetidos nao valem. */
@@ -246,8 +292,8 @@ public final class DialogScreen {
         DialogSession session = DialogSessions.open(player.getUniqueId());
         try {
             Duration life = lifetime != null ? lifetime : DialogAPI.defaultLifetime();
-            Clicks clicks = new Clicks(plugin, player.getUniqueId(), session, List.copyOf(inputs), life);
-            DialogBase base = base();
+            Clicks clicks = new Clicks(plugin, player.getUniqueId(), session, List.copyOf(inputs), life, Map.copyOf(links));
+            DialogBase base = base(clicks);
             DialogType dialogType = type(clicks);
             Dialog dialog = Dialog.create(builder -> builder.empty().base(base).type(dialogType));
             player.showDialog(dialog);
@@ -268,9 +314,9 @@ public final class DialogScreen {
         if (type != expected) throw new IllegalStateException(method + "(...) is for " + expected.name().toLowerCase() + " dialogs");
     }
 
-    private DialogBase base() {
+    private DialogBase base(Clicks clicks) {
         List<DialogBody> parts = new ArrayList<>(body.size());
-        for (Supplier<DialogBody> part : body) parts.add(part.get());
+        for (Function<Clicks, DialogBody> part : body) parts.add(part.apply(clicks));
         List<DialogInput> boxes = new ArrayList<>(inputs.size());
         for (InputSpec input : inputs) boxes.add(input.toPaper());
         DialogBase.Builder builder = DialogBase.builder(title)
@@ -302,11 +348,15 @@ public final class DialogScreen {
     }
 
     /** Liga cada botao do Paper ao caminho do clique desta abertura. */
-    private record Clicks(Plugin plugin, UUID player, DialogSession session, List<InputSpec> inputs, Duration lifetime) {
+    private record Clicks(Plugin plugin, UUID player, DialogSession session, List<InputSpec> inputs, Duration lifetime,
+                          Map<Key, DialogButton> links) {
+
+        ClickCallback.Options options() {
+            return ClickCallback.Options.builder().uses(1).lifetime(lifetime).build();
+        }
 
         ActionButton button(DialogButton button) {
-            ClickCallback.Options options = ClickCallback.Options.builder().uses(1).lifetime(lifetime).build();
-            DialogAction action = DialogAction.customClick((response, audience) -> click(button, response, audience), options);
+            DialogAction action = DialogAction.customClick((response, audience) -> click(button, response, audience), options());
             ActionButton.Builder builder = ActionButton.builder(button.label).action(action);
             if (button.tooltip != null) builder.tooltip(button.tooltip);
             if (button.width != null) builder.width(button.width);
@@ -321,6 +371,12 @@ public final class DialogScreen {
             else if (response == null) answer = DialogAnswer.read(inputs, key -> null, key -> null, key -> null);
             else answer = DialogAnswer.read(inputs, response::getText, response::getBoolean, response::getFloat);
             ClickFlow.dispatch(plugin, player, session, button, answer);
+        }
+
+        /** Troca as marcas de {@link #link} do texto pelo clique desta abertura. */
+        Component bind(Component text) {
+            if (links.isEmpty()) return text;
+            return LinkBinder.bind(text, links, button -> ClickEvent.callback(audience -> click(button, null, audience), options()));
         }
     }
 }
